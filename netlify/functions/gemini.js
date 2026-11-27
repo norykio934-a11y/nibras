@@ -14,9 +14,11 @@ const ALLOWED_IMAGE_MIMES = new Set([
 
 // ترتيب متوازن بين الذكاء والسرعة وتقليل الضغط (لكل نموذج حصة يومية مستقلة)
 const SMART_MODELS = [
+  { name: "gemini-3.8-flash", supportsThinking: true },
+  { name: "gemini-3.5-flash", supportsThinking: true },
+  { name: "gemini-3.5-flash-lite", supportsThinking: true },
   { name: "gemini-2.5-flash", supportsThinking: true },
   { name: "gemini-2.5-flash-lite", supportsThinking: true },
-  { name: "gemini-2.0-flash", supportsThinking: false },
 ];
 
 const OVERALL_BUDGET_MS = 9500;
@@ -426,6 +428,10 @@ exports.handler = async (event) => {
       triedPairs.add(pairKey);
       const apiKey = apiKeys[keyIdx];
 
+      const initialThinkingMode = /^gemini-3/i.test(modelCfg.name)
+        ? "minimal"
+        : "budget0";
+
       let attempt = await callGeminiModel({
         modelCfg,
         apiKey,
@@ -435,7 +441,7 @@ exports.handler = async (event) => {
         isWhiteboard,
         isStudyGen,
         timeoutMs: Math.min(remainingMs, 8600),
-        thinkingMode: "budget0",
+        thinkingMode: initialThinkingMode,
       });
 
       // في حال رفض النموذج thinkingBudget: 0 بخطأ 400، جرّب thinkingLevel: "minimal" ثم بدونه
