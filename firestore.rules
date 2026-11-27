@@ -1,0 +1,82 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function validStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+    function validRole(role) {
+      return role in ['student', 'teacher', 'lib', 'ads', 'admin', 'lib_manager', 'ads_manager'];
+    }
+
+    // المجموعات الأساسية (متوافقة 100% مع الموقع القديم والجديد معاً)
+    match /users/{docId} {
+      allow read, update, delete: if true;
+      allow create: if request.resource.data.keys().hasAll(['id', 'role', 'name'])
+        && validStr(request.resource.data.id, 1, 80)
+        && validStr(request.resource.data.name, 1, 140)
+        && validRole(request.resource.data.role);
+    }
+
+    match /books/{docId} { allow read, write: if true; }
+    match /book_chunks/{docId} { allow read, write: if true; }
+    match /subjects/{docId} { allow read, write: if true; }
+    match /quizzes/{docId} { allow read, write: if true; }
+    match /flashcards/{docId} { allow read, write: if true; }
+    match /announcements/{docId} { allow read, write: if true; }
+    match /inquiries/{docId} { allow read, write: if true; }
+    match /reports/{docId} { allow read, write: if true; }
+    match /settings/{docId} { allow read, write: if true; }
+    match /admin_devices/{docId} { allow read, write: if true; }
+    match /wb_cache/{docId} { allow read, write: if true; }
+
+    match /chats/{chatId} {
+      allow read, write: if true;
+      match /{subcol}/{docId} {
+        allow read, write: if true;
+      }
+    }
+
+    match /live_classes/{roomId} {
+      allow read, write: if true;
+      match /{subcol}/{docId} {
+        allow read, write: if true;
+      }
+    }
+
+    // المجموعات الجديدة (التحدي المباشر، الواجبات، دفتر الأخطاء، الباقات والدورات)
+    match /quiz_battles/{roomCode} {
+      allow read, delete: if true;
+      allow create, update: if !('status' in request.resource.data)
+        || request.resource.data.status in ['waiting', 'active', 'finished'];
+    }
+
+    match /assignments/{hwId} {
+      allow read, write: if true;
+      match /submissions/{stuId} {
+        allow read, delete: if true;
+        allow create, update: if (!('status' in request.resource.data) || request.resource.data.status in ['submitted', 'graded'])
+          && (!('score' in request.resource.data) || (request.resource.data.score is number && request.resource.data.score >= 0));
+      }
+    }
+
+    match /mistake_notebooks/{userId} {
+      allow read, write: if true;
+    }
+
+    match /course_bundles/{bundleId} {
+      allow read, write: if true;
+      match /enrollments/{stuId} {
+        allow read, delete: if true;
+        allow create, update: if (!('status' in request.resource.data) || request.resource.data.status in ['pending', 'approved', 'rejected'])
+          && (!('txId' in request.resource.data) || validStr(request.resource.data.txId, 4, 80))
+          && (!('amount' in request.resource.data) || (request.resource.data.amount is number && request.resource.data.amount >= 0));
+      }
+    }
+
+    // منع أي مجموعات مجهولة غير معروفة
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

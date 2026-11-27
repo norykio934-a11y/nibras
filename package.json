@@ -1,0 +1,12 @@
+{
+  "name": "nibras-almaarefa-platform",
+  "version": "33.0.0",
+  "description": "منصة نبراس المعرفة التعليمية الشاملة - حزمة النشر المراجعة والجاهزة لـ Netlify",
+  "private": true,
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "dependencies": {
+    "firebase-admin": "^12.7.0"
+  }
+}
