@@ -12,24 +12,27 @@ const ALLOWED_IMAGE_MIMES = new Set([
   "image/webp",
 ]);
 
-// ترتيب متوازن بين الذكاء والسرعة وتقليل الضغط (لكل نموذج حصة يومية مستقلة)
+// الأولوية للنماذج الأحدث والأسرع، مع اكتشاف تلقائي لأي نموذج متاح على المفتاح
 const SMART_MODELS = [
   { name: "gemini-3.8-flash", supportsThinking: true },
+  { name: "gemini-3.8-flash-lite", supportsThinking: true },
   { name: "gemini-3.5-flash", supportsThinking: true },
   { name: "gemini-3.5-flash-lite", supportsThinking: true },
-  { name: "gemini-2.5-flash", supportsThinking: true },
-  { name: "gemini-2.5-flash-lite", supportsThinking: true },
 ];
 
-const OVERALL_BUDGET_MS = 9500;
+// ميزانية إجمالية آمنة أقل من حد Netlify (10 ثوانٍ)
+const OVERALL_BUDGET_MS = 9300;
 
-// ذاكرة مؤقتة قصيرة داخل النسخة الساخنة لتخطي الأعطال اللحظية بسرعة
 let rrKeyOffset = 0;
-const overloadedModelMap = new Map(); // model -> expiresAt (20 ثانية فقط لضغط 503)
+const overloadedModelMap = new Map(); // model -> expiresAt (8 ثوانٍ فقط لضغط 503 اللحظي)
 const quotaCooldownMap = new Map();   // `${keyIdx}:${model}` -> expiresAt
-const missingModelMap = new Map();    // model -> expiresAt (10 دقائق لأخطاء 404)
+const missingModelMap = new Map();    // model -> expiresAt (30 دقيقة لأخطاء 404)
 const badKeyMap = new Map();          // keyIdx -> expiresAt (دقيقتان فقط لمفتاح غير صالح)
 const discoveredCache = new Map();    // keyIdx -> { expiresAt, models: [] }
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 function collectApiKeys() {
   const rawList = [];
@@ -88,7 +91,7 @@ async function discoverAvailableModels(apiKey, keyIdx, timeoutMs) {
           m.supportedGenerationMethods.includes("generateContent") &&
           /gemini/i.test(m.name) &&
           /(flash|pro)/i.test(m.name) &&
-          !/2\.0|1\.5|1\.0|tts|image|audio|embedding|live|robotics|computer|research|veo|imagen/i.test(
+          !/2\.5|2\.0|1\.5|1\.0|tts|image|audio|embedding|live|robotics|computer|research|veo|imagen/i.test(
             m.name
           )
       )
@@ -97,8 +100,8 @@ async function discoverAvailableModels(apiKey, keyIdx, timeoutMs) {
     const unique = Array.from(new Set(candidates));
     unique.sort((a, b) => {
       const rank = (name) => {
-        if (/flash/i.test(name) && !/lite/i.test(name)) return 0;
-        if (/flash/i.test(name) && /lite/i.test(name)) return 1;
+        if (/flash/i.test(name) && /lite/i.test(name)) return 0; // الأخف والأسرع لتفادي 503/504
+        if (/flash/i.test(name) && !/lite/i.test(name)) return 1;
         return 2;
       };
       const ra = rank(a);
@@ -108,7 +111,7 @@ async function discoverAvailableModels(apiKey, keyIdx, timeoutMs) {
     });
 
     discoveredCache.set(keyIdx, {
-      expiresAt: Date.now() + 20 * 60 * 1000,
+      expiresAt: Date.now() + 30 * 60 * 1000,
       models: unique,
     });
     return unique;
@@ -128,15 +131,15 @@ async function callGeminiModel({
   isWhiteboard,
   isStudyGen = false,
   timeoutMs,
-  thinkingMode = "budget0",
+  thinkingMode = "minimal",
 }) {
   const cleanModel = String(modelCfg.name || "").replace(/^models\//, "").trim();
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
   const isJsonMode = Boolean(isWhiteboard || isStudyGen);
 
   const generationConfig = {
-    temperature: isJsonMode ? 0.35 : hasImage ? 0.35 : 0.6,
-    maxOutputTokens: isStudyGen ? 2800 : isWhiteboard ? 1600 : hasImage ? 2000 : 1800,
+    temperature: isJsonMode ? 0.3 : hasImage ? 0.35 : 0.6,
+    maxOutputTokens: isStudyGen ? 2200 : isWhiteboard ? 1400 : hasImage ? 1600 : 1500,
   };
 
   if (isJsonMode) {
@@ -144,10 +147,10 @@ async function callGeminiModel({
   }
 
   if (modelCfg.supportsThinking) {
-    if (thinkingMode === "budget0") {
-      generationConfig.thinkingConfig = { thinkingBudget: 0 };
-    } else if (thinkingMode === "minimal") {
+    if (thinkingMode === "minimal") {
       generationConfig.thinkingConfig = { thinkingLevel: "minimal" };
+    } else if (thinkingMode === "budget0") {
+      generationConfig.thinkingConfig = { thinkingBudget: 0 };
     }
   }
 
@@ -216,14 +219,13 @@ exports.handler = async (event) => {
 
   const apiKeys = collectApiKeys();
 
-  // فحص حالة آمن عبر GET للتأكد من جاهزية الدالة وعدد المفاتيح من المتصفح
   if (event.httpMethod === "GET") {
     return {
       statusCode: 200,
       headers: CORS,
       body: JSON.stringify({
         ok: true,
-        version: "v19",
+        version: "v20-fast-fallback",
         keysCount: apiKeys.length,
         models: SMART_MODELS.map((m) => m.name),
       }),
@@ -330,7 +332,7 @@ exports.handler = async (event) => {
           "أنت خبير تصميم اختبارات وبطاقات مراجعة تعليمية في منصة نبراس المعرفة.",
           studentName ? `اسم المستخدم: ${studentName}.` : "",
           studentGrade ? `الصف الدراسي: ${studentGrade}.` : "",
-          "اقرأ الصورة المرفقة أو النص بدقة متناهية واستخرج منها أهم المفاهيم والقوانين والأسئلة الامتحانية.",
+          "اقرأ الصورة المرفقة أو النص بدقة واستخرج أهم المفاهيم والقوانين والأسئلة الامتحانية بإيجاز ووضوح.",
           "أرجع كائن JSON صالح ومكتمل فقط بدون أي نص خارج JSON وبدون علامات markdown، بالهيكل التالي بدقة:",
           '{"title":"عنوان الدرس","subject":"اسم المادة","summary":"ملخص مركز من سطرين","quiz":[{"q":"نص السؤال","options":["خيار 1","خيار 2","خيار 3","خيار 4"],"correctIndex":0,"explanation":"سبب صحة الإجابة باختصار"}],"flashcards":[{"front":"السؤال أو المصطلح","back":"الإجابة المختصرة الدقيقة"}]}',
           "تأكد أن correctIndex رقم صحيح من 0 إلى 3 ويطابق الإجابة الصحيحة فعلاً، وأن جميع الخيارات واضحة ومنطقية باللغة العربية السليمة.",
@@ -361,11 +363,11 @@ exports.handler = async (event) => {
 
     const contents = [];
     if (!isJsonStructured && Array.isArray(history)) {
-      for (const h of history.slice(-10)) {
+      for (const h of history.slice(-8)) {
         if (h && h.text) {
           contents.push({
             role: h.role === "model" ? "model" : "user",
-            parts: [{ text: String(h.text).slice(0, 1800) }],
+            parts: [{ text: String(h.text).slice(0, 1400) }],
           });
         }
       }
@@ -380,10 +382,9 @@ exports.handler = async (event) => {
         },
       });
     }
-    userParts.push({ text: cleanMsg.slice(0, 4000) });
+    userParts.push({ text: cleanMsg.slice(0, 3500) });
     contents.push({ role: "user", parts: userParts });
 
-    // تدوير نقطة البداية بين المفاتيح لتوزيع الحصة اليومية بالتساوي
     const startOffset = rrKeyOffset % apiKeys.length;
     rrKeyOffset = (rrKeyOffset + 1) % apiKeys.length;
     const orderedKeyIndices = [];
@@ -398,9 +399,9 @@ exports.handler = async (event) => {
     let sawOverloadError = false;
     const startTime = Date.now();
 
-    const tryPair = async (keyIdx, modelCfg, bypassCooldown = false) => {
+    const tryPair = async (keyIdx, modelCfg, { bypassCooldown = false, maxAttemptMs = 5800 } = {}) => {
       const remainingMs = OVERALL_BUDGET_MS - (Date.now() - startTime);
-      if (remainingMs < 1300) return { stopBudget: true };
+      if (remainingMs < 1400) return { stopBudget: true };
 
       const pairKey = `${keyIdx}:${modelCfg.name}`;
       if (!bypassCooldown) {
@@ -427,6 +428,7 @@ exports.handler = async (event) => {
 
       triedPairs.add(pairKey);
       const apiKey = apiKeys[keyIdx];
+      const attemptTimeout = Math.min(remainingMs, maxAttemptMs);
 
       const initialThinkingMode = /^gemini-3/i.test(modelCfg.name)
         ? "minimal"
@@ -440,18 +442,17 @@ exports.handler = async (event) => {
         hasImage,
         isWhiteboard,
         isStudyGen,
-        timeoutMs: Math.min(remainingMs, 8600),
+        timeoutMs: attemptTimeout,
         thinkingMode: initialThinkingMode,
       });
 
-      // في حال رفض النموذج thinkingBudget: 0 بخطأ 400، جرّب thinkingLevel: "minimal" ثم بدونه
       if (
         !attempt.ok &&
         attempt.status === 400 &&
         modelCfg.supportsThinking &&
         !/api.?key/i.test(String(attempt.error || ""))
       ) {
-        let retryRem = OVERALL_BUDGET_MS - (Date.now() - startTime);
+        const retryRem = OVERALL_BUDGET_MS - (Date.now() - startTime);
         if (retryRem >= 1800) {
           attempt = await callGeminiModel({
             modelCfg,
@@ -461,29 +462,9 @@ exports.handler = async (event) => {
             hasImage,
             isWhiteboard,
             isStudyGen,
-            timeoutMs: Math.min(retryRem, 8200),
-            thinkingMode: "minimal",
+            timeoutMs: Math.min(retryRem, 5000),
+            thinkingMode: "none",
           });
-        }
-        if (
-          !attempt.ok &&
-          attempt.status === 400 &&
-          !/api.?key/i.test(String(attempt.error || ""))
-        ) {
-          retryRem = OVERALL_BUDGET_MS - (Date.now() - startTime);
-          if (retryRem >= 1800) {
-            attempt = await callGeminiModel({
-              modelCfg,
-              apiKey,
-              systemInstruction,
-              contents,
-              hasImage,
-              isWhiteboard,
-              isStudyGen,
-              timeoutMs: Math.min(retryRem, 8000),
-              thinkingMode: "none",
-            });
-          }
         }
       }
 
@@ -502,14 +483,14 @@ exports.handler = async (event) => {
           errText
         )
       ) {
-        missingModelMap.set(modelCfg.name, Date.now() + 10 * 60 * 1000);
+        missingModelMap.set(modelCfg.name, Date.now() + 30 * 60 * 1000);
       } else if (
         attempt.status === 503 ||
         attempt.status === 500 ||
         /high demand|overloaded|temporarily unavailable|unavailable/i.test(errText)
       ) {
         sawOverloadError = true;
-        overloadedModelMap.set(modelCfg.name, Date.now() + 20 * 1000);
+        overloadedModelMap.set(modelCfg.name, Date.now() + 8 * 1000);
       } else if (
         attempt.status === 429 ||
         /quota|rate.?limit|resource.?exhausted/i.test(errText)
@@ -526,7 +507,10 @@ exports.handler = async (event) => {
       return attempt;
     };
 
-    // المرحلة 1: تجربة القائمة الذكية (نموذج تلو الآخر عبر المفاتيح)
+    // مهلة المحاولة الأولى أقصر قليلاً حتى يبقى وقت كافٍ للتحويل الفوري لنموذج بديل عند الضغط
+    const firstAttemptCap = hasImage || isStudyGen ? 6200 : 5200;
+
+    // المرحلة 1: تجربة القائمة الذكية بسرعة
     for (const modelCfg of SMART_MODELS) {
       if (
         isCoolingDown(missingModelMap, modelCfg.name) ||
@@ -541,7 +525,10 @@ exports.handler = async (event) => {
         continue;
       }
       for (const keyIdx of orderedKeyIndices) {
-        const res = await tryPair(keyIdx, modelCfg, false);
+        const res = await tryPair(keyIdx, modelCfg, {
+          bypassCooldown: false,
+          maxAttemptMs: firstAttemptCap,
+        });
         if (!res) continue;
         if (res.stopBudget) break;
         if (res.ok) {
@@ -556,19 +543,19 @@ exports.handler = async (event) => {
             }),
           };
         }
-        if (res.timedOut) break;
-        // إذا كان النموذج مفقوداً أو تحت ضغط 503 انتقل فوراً للنموذج التالي بدون تكرار بقية المفاتيح
+        // عند 503 أو 404 أو تأخر النموذج، انتقل فوراً للنموذج التالي بدون إضاعة الوقت
         if (
+          res.timedOut ||
           isCoolingDown(missingModelMap, modelCfg.name) ||
           isCoolingDown(overloadedModelMap, modelCfg.name)
         ) {
           break;
         }
       }
-      if (OVERALL_BUDGET_MS - (Date.now() - startTime) < 1300) break;
+      if (OVERALL_BUDGET_MS - (Date.now() - startTime) < 1400) break;
     }
 
-    // المرحلة 2: اكتشاف تلقائي لأحدث النماذج المتاحة إذا تعثرت القائمة الثابتة
+    // المرحلة 2: اكتشاف تلقائي لأي نموذج متاح وأخف على المفتاح
     for (const keyIdx of orderedKeyIndices) {
       if (isCoolingDown(badKeyMap, keyIdx)) continue;
       const rem = OVERALL_BUDGET_MS - (Date.now() - startTime);
@@ -577,12 +564,12 @@ exports.handler = async (event) => {
       const discoveredList = await discoverAvailableModels(
         apiKeys[keyIdx],
         keyIdx,
-        Math.min(1800, rem - 1400)
+        Math.min(1400, rem - 1500)
       );
 
       let extraTried = 0;
       for (const modelName of discoveredList) {
-        if (extraTried >= 3) break;
+        if (extraTried >= 2) break;
         const pairKey = `${keyIdx}:${modelName}`;
         if (
           triedPairs.has(pairKey) ||
@@ -596,7 +583,7 @@ exports.handler = async (event) => {
         const res = await tryPair(
           keyIdx,
           { name: modelName, supportsThinking: true },
-          false
+          { bypassCooldown: false, maxAttemptMs: Math.min(4500, OVERALL_BUDGET_MS - (Date.now() - startTime)) }
         );
         if (!res) continue;
         if (res.stopBudget) break;
@@ -616,24 +603,26 @@ exports.handler = async (event) => {
       }
     }
 
-    // ضمان عدم عودة خطأ صامت: لو تخطت الذاكرة المؤقتة كل النماذج، امسح ضغط 503 وأجبر محاولة حية مباشرة
-    if (triedPairs.size === 0) {
-      overloadedModelMap.clear();
-      for (let mIdx = 0; mIdx < Math.min(2, SMART_MODELS.length); mIdx++) {
-        const res = await tryPair(orderedKeyIndices[0], SMART_MODELS[mIdx], true);
-        if (res && res.ok) {
-          return {
-            statusCode: 200,
-            headers: CORS,
-            body: JSON.stringify({
-              reply: res.reply,
-              model: res.model,
-              keySlot: orderedKeyIndices[0] + 1,
-              mode: isStudyGen ? "study-gen" : (isWhiteboard ? "whiteboard" : "smart-fast"),
-            }),
-          };
-        }
-        if (res && (res.stopBudget || res.timedOut)) break;
+    // المرحلة 3: إعادة محاولة سريعة لـ gemini-3.8-flash بمفتاح آخر إذا كان الخطأ 503 لحظياً وبقي وقت
+    const finalRem = OVERALL_BUDGET_MS - (Date.now() - startTime);
+    if (sawOverloadError && finalRem >= 2600) {
+      await sleep(350);
+      const retryKeyIdx = orderedKeyIndices[orderedKeyIndices.length - 1];
+      const res = await tryPair(retryKeyIdx, SMART_MODELS[0], {
+        bypassCooldown: true,
+        maxAttemptMs: OVERALL_BUDGET_MS - (Date.now() - startTime),
+      });
+      if (res && res.ok) {
+        return {
+          statusCode: 200,
+          headers: CORS,
+          body: JSON.stringify({
+            reply: res.reply,
+            model: res.model,
+            keySlot: retryKeyIdx + 1,
+            mode: isStudyGen ? "study-gen" : (isWhiteboard ? "whiteboard" : "smart-fast"),
+          }),
+        };
       }
     }
 
@@ -641,7 +630,7 @@ exports.handler = async (event) => {
       sawOverloadError &&
       !sawQuotaError &&
       errorLog.length > 0 &&
-      errorLog.every((e) => /503|500|high demand|overloaded|unavailable/i.test(e))
+      errorLog.some((e) => /503|500|high demand|overloaded|unavailable/i.test(e))
     ) {
       return {
         statusCode: 503,
