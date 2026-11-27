@@ -139,7 +139,7 @@ async function callGeminiModel({
 
   const generationConfig = {
     temperature: isJsonMode ? 0.3 : hasImage ? 0.35 : 0.6,
-    maxOutputTokens: isStudyGen ? 2200 : isWhiteboard ? 1400 : hasImage ? 1600 : 1500,
+    maxOutputTokens: isStudyGen ? 1500 : isWhiteboard ? 1200 : hasImage ? 1400 : 1200,
   };
 
   if (isJsonMode) {
@@ -508,7 +508,7 @@ exports.handler = async (event) => {
     };
 
     // مهلة المحاولة الأولى أقصر قليلاً حتى يبقى وقت كافٍ للتحويل الفوري لنموذج بديل عند الضغط
-    const firstAttemptCap = hasImage || isStudyGen ? 6200 : 5200;
+    const firstAttemptCap = hasImage || isStudyGen ? 9000 : 7500;
 
     // المرحلة 1: تجربة القائمة الذكية بسرعة
     for (const modelCfg of SMART_MODELS) {
